@@ -156,6 +156,7 @@
               <select id="bracketCategory" style="padding:10px;border:1.5px solid var(--border);border-radius:8px;font:400 14px 'Kanit',sans-serif"><option value="">เลือกประเภท</option><option>ชายเดี่ยว</option><option>หญิงเดี่ยว</option><option>คู่ผสม</option></select>
               <select id="bracketLevel" style="padding:10px;border:1.5px solid var(--border);border-radius:8px;font:400 14px 'Kanit',sans-serif"><option value="">เลือกระดับฝีมือ</option><option>N</option><option>D</option><option>C</option><option>C+</option><option>B</option><option>B+</option><option>A</option><option>A+</option><option>A/Pro</option></select>
               <button class="btn btn-primary btn-sm" id="btnGenBracket" type="button">จัดสายระดับนี้</button>
+              <button class="btn btn-secondary btn-sm" id="btnCloseTournament" type="button" hidden>ปิดการแข่งขัน</button>
             </div>
             <div id="bracketView" class="bracket-container"></div>
             <div class="status-msg" id="bracketStatus"></div>
@@ -192,11 +193,24 @@
   <script src="../shared/auth-ui.js"></script>
   <script src="../shared/notifications.js"></script><script src="../shared/notify-ui.js"></script>
   <script src="../shared/tournament.js"></script>
-  <script>
+<script>
   (function(){
     const T=window.SmashTournament;const R=window.SmashRules||{};const $=s=>document.querySelector(s);const $$=s=>document.querySelectorAll(s);
     function currentUser(){try{return JSON.parse(localStorage.getItem('smashup_session_v1'))}catch{return null}}
+    const isAdmin=()=>T.isAdmin(currentUser());
     function msg(el,text,type){el.hidden=false;el.textContent=text;el.className='msg '+(type||'')}
+    function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+
+    // Admin-only controls are hidden for players / guests. The module also enforces this server-side of the prototype.
+    function renderControls(){
+      const admin=isAdmin();
+      $('#btnCreate').hidden=!admin;
+      $('#btnGenBracket').hidden=!admin;
+      const closeBtn=$('#btnCloseTournament');
+      const tid=$('#bracketEvent').value;
+      const t=closeBtn&&tid?T.getById(tid):null;
+      closeBtn.hidden=!(admin&&t&&t.status==='in-progress'&&!!t.brackets&&Object.keys(t.brackets).length>0);
+    }
 
     // Tab switching
     $$('.tab').forEach(tab=>{
@@ -208,8 +222,9 @@
         const panel=$('#panel-'+target);panel.hidden=false;
         if(target==='list')renderTList();
         if(target==='register')renderRegForm();
-        if(target==='bracket')renderBracketForm();
+        if(target==='bracket'){renderBracketForm();renderBracketView($('#bracketEvent').value,$('#bracketCategory').value,$('#bracketLevel').value)}
         if(target==='rankings')renderRankingsForm();
+        renderControls();
       });
     });
 
@@ -217,7 +232,7 @@
     function renderTList(){
       const list=T.active();
       const el=$('#tList');const empty=$('#tEmpty');
-      if(!list.length){el.innerHTML='';empty.hidden=false;return;}
+      if(!list.length){el.innerHTML='';empty.hidden=false;renderControls();return;}
       empty.hidden=true;
       el.innerHTML=list.map(t=>{
         const status=t.status==='registration'?'open':t.status==='in-progress'?'live':'done';
@@ -225,16 +240,18 @@
         const regs=t.registrations.filter(r=>r.status!=='cancelled').length;
         return `<div class="t-card"><div class="t-info"><h3>${esc(t.name)}</h3><span>${esc(t.event)} • ${regs} คนสมัคร • ${t.categories.join(', ')}</span></div><span class="badge ${status}">${label}</span></div>`;
       }).join('');
+      renderControls();
     }
-    function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 
-    // Create tournament
+    // Create tournament (admin only)
     $('#btnCreate').addEventListener('click',()=>{
+      const user=currentUser();
+      if(!T.isAdmin(user)){alert('เฉพาะผู้ดูแลเท่านั้นที่สร้างการแข่งขันได้');return}
       const name=prompt('ชื่อการแข่งขัน เช่น SMASHUP CHAMPIONSHIP #1');
       if(!name)return;
       const event=prompt('เลือกรายการ: SMASHUP CHAMPIONSHIP #1 หรือ OPEN DOUBLES DAY');
       if(!event||!T.EVENTS.includes(event)){alert('รายการไม่ถูกต้อง');return}
-      try{const t=T.create({name,event});alert('สร้างการแข่งขันสำเร็จ!');renderTList();}catch(e){alert(e.message)}
+      try{const t=T.create({name,event},user);alert('สร้างการแข่งขันสำเร็จ!');renderTList();}catch(e){alert(e.message)}
     });
 
     // Register panel
@@ -274,32 +291,53 @@
     function renderBracketForm(){
       const tournaments=T.active();
       const sel=$('#bracketEvent');
+      const prev=sel.value;
       sel.innerHTML='<option value="">เลือกการแข่งขัน</option>'+tournaments.map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('');
+      if(tournaments.some(t=>t.id===prev))sel.value=prev;
     }
     $('#btnGenBracket').addEventListener('click',()=>{
+      const user=currentUser();
+      if(!T.isAdmin(user)){alert('เฉพาะผู้ดูแลเท่านั้นที่จัดสายได้');return}
       const tid=$('#bracketEvent').value;const cat=$('#bracketCategory').value;const level=$('#bracketLevel').value;
       if(!tid||!cat||!level){alert('เลือกรายการ ประเภท และระดับฝีมือ');return}
-      try{T.buildBracket(tid,cat,level);renderBracketView(tid,cat,level);renderTList();}catch(e){alert(e.message)}
+      try{T.buildBracket(tid,cat,level,user);renderBracketView(tid,cat,level);renderTList();}catch(e){alert(e.message)}
     });
-    $('#bracketEvent').addEventListener('change',()=>{const tid=$('#bracketEvent').value;if(tid){renderBracketView(tid,$('#bracketCategory').value,$('#bracketLevel').value)}});
+    $('#bracketEvent').addEventListener('change',()=>{const tid=$('#bracketEvent').value;if(tid)renderBracketView(tid,$('#bracketCategory').value,$('#bracketLevel').value);renderControls()});
     $('#bracketCategory').addEventListener('change',()=>{const tid=$('#bracketEvent').value;if(tid)renderBracketView(tid,$('#bracketCategory').value,$('#bracketLevel').value)});
     $('#bracketLevel').addEventListener('change',()=>{const tid=$('#bracketEvent').value;if(tid)renderBracketView(tid,$('#bracketCategory').value,$('#bracketLevel').value)});
     function renderBracketView(tid,cat,level){
       const t=T.getById(tid);const el=$('#bracketView');const status=$('#bracketStatus');
       const key=T.bracketKey(cat,level);
-      if(!t||!t.brackets||!t.brackets[key]){el.innerHTML='';status.textContent='ยังไม่ได้จัดสายระดับนี้ — เลือกระดับแล้วกดปุ่ม "จัดสายระดับนี้" เพื่อเริ่ม';return}
+      const admin=isAdmin();
+      if(!t||!t.brackets||!t.brackets[key]){
+        el.innerHTML='';
+        status.textContent=admin?'ยังไม่ได้จัดสายระดับนี้ — เลือกระดับแล้วกดปุ่ม "จัดสายระดับนี้" เพื่อเริ่ม':'ยังไม่ได้จัดสายระดับนี้';
+        renderControls();
+        return;
+      }
       const rounds=t.brackets[key];
-      const statusLabel=t.status==='in-progress'?'กำลังแข่งขัน':t.status==='completed'?'การแข่งขันเสร็จสิ้น':'';
-      status.textContent=statusLabel;
+      const bracketDone=T.isBracketComplete(rounds);
+      const finalMatch=rounds[rounds.length-1].matches[0];
+      const champion=bracketDone&&finalMatch?(finalMatch.winnerSlot===1?finalMatch.player1:finalMatch.player2):null;
+      if(bracketDone){
+        status.innerHTML='🏆 แชมป์: <strong>'+esc(champion?champion.name:'')+'</strong>';
+      }else{
+        status.textContent=t.status==='completed'?'การแข่งขันถูกปิดแล้ว':'กำลังแข่งขัน...';
+      }
+      renderControls();
       el.innerHTML='<div class="bracket">'+rounds.map((r,rIdx)=>{
         return `<div class="bracket-round"><div class="bracket-round-title">${esc(r.name)}</div>${r.matches.map((m,mIdx)=>{
-          const p1=m.player1,m2=m.player2;
+          const p1=m.player1,p2=m.player2;
           const w=m.winnerSlot;const isBye=m.score==='BYE';
           const cls1=w===1?'winner':w===2&&isBye?'bye':'';
           const cls2=w===2?'winner':w===1&&isBye?'bye':'';
-          const click1=(!isBye&&p1&&m2)?`data-tid="${tid}" data-cat="${key}" data-r="${rIdx}" data-m="${mIdx}" data-w="1"`:'';
-          const click2=(!isBye&&m2&&p1)?`data-tid="${tid}" data-cat="${key}" data-r="${rIdx}" data-m="${mIdx}" data-w="2"`:'';
-          return `<div class="match${w?' complete':''}"><div class="match-player ${cls1}" ${click1}><span class="name">${p1?esc(p1.name):'TBA'}</span>${p1?`<span class="level">${esc(p1.level||'')}</span>`:''}</div><div class="match-player ${cls2}" ${click2}><span class="name">${m2?esc(m2.name):isBye?'BYE':'TBA'}</span>${m2&&!isBye?`<span class="level">${esc(m2.level||'')}</span>`:''}</div></div>`;
+          // Completed matches (incl. system BYEs) and guest/player viewers cannot open the save dialog.
+          const done=!!w;
+          const clickable=admin&&!done&&!isBye&&p1&&p2;
+          const click1=clickable?`data-tid="${tid}" data-cat="${key}" data-r="${rIdx}" data-m="${mIdx}" data-w="1"`:'';
+          const click2=clickable?`data-tid="${tid}" data-cat="${key}" data-r="${rIdx}" data-m="${mIdx}" data-w="2"`:'';
+          const scoreHtml=(m.score&&m.score!=='BYE')?`<div class="match-score">${esc(m.score)}</div>`:'';
+          return `<div class="match${done?' complete':''}"><div class="match-player ${cls1}" ${click1}><span class="name">${p1?esc(p1.name):'TBA'}</span>${p1?`<span class="level">${esc(p1.level||'')}</span>`:''}</div><div class="match-player ${cls2}" ${click2}><span class="name">${p2?esc(p2.name):isBye?'BYE':'TBA'}</span>${p2&&!isBye?`<span class="level">${esc(p2.level||'')}</span>`:''}</div>${scoreHtml}</div>`;
         }).join('')}</div>`;
       }).join('')+'</div>';
       // click handlers on match players
@@ -310,17 +348,12 @@
           showWinnerModal(rTid,rCat,rd,mIdx,winnerSlot);
         });
       });
-      if(t.status==='completed'){
-        const finalMatch=rounds[rounds.length-1].matches[0];
-        const winner=finalMatch&&finalMatch.winnerSlot===1?finalMatch.player1:finalMatch.player2;
-        if(winner)status.innerHTML='🏆 ผู้ชนะ: <strong>'+esc(winner.name)+'</strong>';
-      }
     }
     let pendingMatch={};
     function showWinnerModal(tid,cat,round,position,slot){
       const t=T.getById(tid);if(!t)return;
       const m=t.brackets[cat][round].matches[position];
-      if(!m||!m.player1||!m.player2)return;
+      if(!m||!m.player1||!m.player2||m.winnerSlot)return;
       pendingMatch={tid,cat,round,position};
       $('#winnerTitle').textContent='เลือกผู้ชนะ — '+t.brackets[cat][round].name;
       $('#winnerDesc').textContent=m.player1.name+' vs '+m.player2.name;
@@ -341,7 +374,22 @@
     $('#winnerCancel').addEventListener('click',()=>{$('#winnerModal').hidden=true});
     $('#winnerConfirm').addEventListener('click',()=>{
       if(!pendingMatch.winnerSlot){alert('เลือกผู้ชนะก่อน');return}
-      try{T.setWinner(pendingMatch.tid,pendingMatch.cat,pendingMatch.round,pendingMatch.position,pendingMatch.winnerSlot,$('#winnerScore').value);$('#winnerModal').hidden=true;renderBracketView(pendingMatch.tid,pendingMatch.cat);renderTList();}catch(e){alert(e.message)}
+      const user=currentUser();
+      if(!T.isAdmin(user)){alert('เฉพาะผู้ดูแลเท่านั้นที่บันทึกผลได้');$('#winnerModal').hidden=true;return}
+      try{T.setWinner(pendingMatch.tid,pendingMatch.cat,pendingMatch.round,pendingMatch.position,pendingMatch.winnerSlot,$('#winnerScore').value,user);$('#winnerModal').hidden=true;renderBracketView($('#bracketEvent').value,$('#bracketCategory').value,$('#bracketLevel').value);renderTList();renderRankingList();}catch(e){alert(e.message)}
+    });
+
+    // Close tournament (admin only, explicit acknowledgement).
+    $('#btnCloseTournament').addEventListener('click',()=>{
+      const user=currentUser();
+      if(!T.isAdmin(user)){alert('เฉพาะผู้ดูแลเท่านั้นที่ปิดการแข่งขันได้');return}
+      const tid=$('#bracketEvent').value;
+      const t=T.getById(tid);if(!t)return;
+      if(!T.canClose(tid)){alert('ยังปิดการแข่งขันไม่ได้ — ต้องมีอย่างน้อยหนึ่งสาย และทุกสายที่สร้างแล้วจบครบ');return}
+      const lines=Object.keys(t.brackets||{}).map(k=>'• '+k+' — '+(T.isBracketComplete(t.brackets[k])?'จบแล้ว':'ยังไม่จบ'));
+      const ok=confirm('สายการแข่งขันที่สร้างแล้ว:\n'+lines.join('\n')+'\n\nยืนยันปิดการแข่งขัน?\nหลังปิดจะจัดสายเพิ่มเติมหรือแก้ผลไม่ได้');
+      if(!ok)return;
+      try{T.closeTournament(tid,user);alert('ปิดการแข่งขันแล้ว');renderBracketForm();renderBracketView($('#bracketEvent').value,$('#bracketCategory').value,$('#bracketLevel').value);renderTList();renderRankingList();}catch(e){alert(e.message)}
     });
 
     // Rankings panel
@@ -355,12 +403,13 @@
       const tid=$('#rankEvent').value;const cat=$('#rankCategory').value;const el=$('#rankView');
       if(!tid||!cat){el.innerHTML='';return}
       const ranks=T.rankings(tid,cat);
-      if(!ranks.length){el.innerHTML='<div class="empty"><strong>ยังไม่มีผลการแข่งขัน</strong>รอให้แข่งจนจบรอบชิงชนะเลิศ</div>';return}
+      if(!ranks.length){el.innerHTML='<div class="empty"><strong>ยังไม่มีผลการแข่งขัน</strong>รอให้แข่งจนจบรอบชิงชนะเลิศของสายนี้</div>';return}
       el.innerHTML=`<ul class="rank-list">${ranks.map(r=>`<li><span class="rank-num r${r.rank}">${r.rank}</span><div class="rank-info"><strong>${esc(r.name)}</strong><span>ระดับ ${esc(r.level||'-')}</span></div></li>`).join('')}</ul>`;
     }
 
     // Init
     renderTList();
+    renderControls();
   })();
   </script>
 </body>

@@ -1,6 +1,7 @@
 (function (root) {
   'use strict';
   const KEY = 'smashup_tournaments_v1';
+  const SESSION_KEY = 'smashup_session_v1';
   const TYPES = ['ชายเดี่ยว', 'หญิงเดี่ยว', 'คู่ผสม'];
   const EVENTS = ['SMASHUP CHAMPIONSHIP #1', 'OPEN DOUBLES DAY'];
 
@@ -21,12 +22,26 @@
     return t;
   }
 
+  function getSession() {
+    try { return JSON.parse(localStorage.getItem(SESSION_KEY)); } catch { return null; }
+  }
+  function isAdmin(session) {
+    return session && (session.role === 'admin' || session.id === 'admin' || session.name === 'admin');
+  }
+  function requireAdmin(expected) {
+    if (!expected || !expected.id) throw Error('กรุณาเข้าสู่ระบบ');
+    const current = getSession();
+    if (!current || current.id !== expected.id) throw Error('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');
+    if (!isAdmin(expected)) throw Error('เฉพาะผู้ดูแลเท่านั้นที่ดำเนินการนี้ได้');
+  }
+
   function listAll() { return read(); }
   function getById(id) { return read().find(t => t.id === id) || null; }
   function active() { return read().filter(t => t.status !== 'deleted'); }
   function byEvent(eventName) { return read().filter(t => t.event === eventName && t.status !== 'deleted'); }
 
-  function create(input) {
+  function create(input, expected) {
+    requireAdmin(expected);
     const name = String(input.name || '').trim();
     const event = String(input.event || '').trim();
     if (!name) throw Error('กรุณาระบุชื่อการแข่งขัน');
@@ -124,10 +139,21 @@
     return skillLevel ? category + '::' + skillLevel : category;
   }
 
-  function buildBracket(tournamentId, category, skillLevel) {
+  function roundName(r, totalRounds, size) {
+    const players = size >> r;
+    if (players === 2) return 'รอบชิงชนะเลิศ';
+    if (players === 4) return 'รอบรองชนะเลิศ';
+    if (players === 8) return 'รอบก่อนรองชนะเลิศ';
+    return 'รอบ ' + players + ' คน';
+  }
+
+  function buildBracket(tournamentId, category, skillLevel, expected) {
+    requireAdmin(expected);
     let rounds;
     mutate(tournamentId, (t) => {
       if (t.status === 'completed' || t.status === 'deleted') throw Error('การแข่งขันนี้เสร็จสิ้นแล้ว');
+      const key = bracketKey(category, skillLevel);
+      if (t.brackets && t.brackets[key]) throw Error('จัดสายประเภท/ระดับนี้แล้ว กรุณาดูสายเดิม');
       const regs = t.registrations.filter(r =>
         r.category === category && r.status !== 'cancelled' && (!skillLevel || r.level === skillLevel)
       );
@@ -151,8 +177,7 @@
           }
           matches.push(match);
         }
-        const roundNames = { 0: null, 1: null, 2: 'รอบ 16', 3: 'รอบก่อนรองชนะเลิศ', 4: 'รอบรองชนะเลิศ', 5: 'รอบชิงชนะเลิศ' };
-        rounds.push({ round: r, name: roundNames[r] || ('รอบ ' + (r + 1)), matches });
+        rounds.push({ round: r, name: roundName(r, totalRounds, size), matches });
       }
       for (let r = 0; r < totalRounds - 1; r++) {
         rounds[r].matches.forEach((m, i) => {
@@ -163,16 +188,20 @@
           }
         });
       }
-      t.brackets[bracketKey(category, skillLevel)] = rounds;
-      t.status = 'in-progress';
-      t.startedAt = new Date().toISOString();
+      t.brackets[key] = rounds;
+      if (t.status === 'registration') {
+        t.status = 'in-progress';
+        t.startedAt = new Date().toISOString();
+      }
     });
     return rounds;
   }
 
-  function setWinner(tournamentId, category, round, position, winnerSlot, score) {
+  function setWinner(tournamentId, category, round, position, winnerSlot, score, expected) {
+    requireAdmin(expected);
     let match;
     mutate(tournamentId, (t) => {
+      if (t.status === 'completed' || t.status === 'deleted') throw Error('การแข่งขันนี้เสร็จสิ้นแล้ว ไม่สามารถแก้ไขได้');
       if (!t.brackets || !t.brackets[category]) throw Error('ไม่พบข้อมูลสายการแข่ง');
       const rounds = t.brackets[category];
       if (round < 0 || round >= rounds.length) throw Error('รอบไม่ถูกต้อง');
@@ -180,6 +209,7 @@
       if (!m) throw Error('ไม่พบคู่แข่ง');
       if (!m.player1 || !m.player2) throw Error('คู่นี้ยังไม่มีผู้เล่นครบทั้งสองฝั่ง');
       if (winnerSlot !== 1 && winnerSlot !== 2) throw Error('เลือกฝั่งผู้ชนะ');
+      if (m.winnerSlot) throw Error('ผลแมตช์นี้ถูกบันทึกแล้ว ไม่สามารถแก้ไขได้');
       m.winnerSlot = winnerSlot;
       m.score = String(score || '');
       if (round + 1 < rounds.length) {
@@ -187,11 +217,39 @@
         const nextM = rounds[round + 1].matches[Math.floor(position / 2)];
         if (position % 2 === 0) nextM.player1 = winner; else nextM.player2 = winner;
       }
-      const finalRound = rounds[rounds.length - 1];
-      if (finalRound.matches[0] && finalRound.matches[0].winnerSlot) t.status = 'completed';
       match = m;
     });
     return match;
+  }
+
+  function isBracketComplete(bracketRounds) {
+    if (!bracketRounds || !bracketRounds.length) return false;
+    const final = bracketRounds[bracketRounds.length - 1].matches[0];
+    return !!(final && final.winnerSlot);
+  }
+
+  function canClose(tournamentId) {
+    const t = getById(tournamentId);
+    if (!t) throw Error('ไม่พบการแข่งขัน');
+    if (t.status === 'completed' || t.status === 'deleted') return false;
+    const keys = Object.keys(t.brackets || {});
+    if (keys.length === 0) return false;
+    return keys.every(k => isBracketComplete(t.brackets[k]));
+  }
+
+  function closeTournament(tournamentId, expected) {
+    requireAdmin(expected);
+    let closed;
+    mutate(tournamentId, (t) => {
+      if (t.status === 'completed' || t.status === 'deleted') throw Error('การแข่งขันนี้เสร็จสิ้นแล้ว');
+      const keys = Object.keys(t.brackets || {});
+      if (keys.length === 0) throw Error('ยังไม่มีสายการแข่งขัน ไม่สามารถปิดได้');
+      const incomplete = keys.filter(k => !isBracketComplete(t.brackets[k]));
+      if (incomplete.length > 0) throw Error('ยังมีสายที่ยังไม่จบ: ' + incomplete.join(', '));
+      t.status = 'completed';
+      closed = t;
+    });
+    return closed;
   }
 
   function rankings(tournamentId, category) {
@@ -217,11 +275,12 @@
     return results;
   }
 
-  root.SmashTournament = {
+root.SmashTournament = {
     TYPES, EVENTS, listAll, getById, active, byEvent, bracketKey,
     create, register, cancelRegistration,
     buildBracket, setWinner, rankings, shuffle,
-    rankOf, seedOrder,
+    rankOf, seedOrder, roundName,
+    isBracketComplete, canClose, closeTournament, getSession, isAdmin,
   };
   if (typeof module !== 'undefined') module.exports = root.SmashTournament;
 })(typeof window === 'undefined' ? globalThis : window);
